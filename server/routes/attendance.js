@@ -5,6 +5,18 @@ const { verifySecret, isValidPin } = require('../utils/auth');
 const { formatTime12h, formatDateTime12h } = require('../utils/time');
 const { runAutoClockOutSweep } = require('../utils/autoClockOut');
 const { distanceMeters } = require('../utils/geo');
+const { computeMonthToDate } = require('../utils/timesheet');
+
+// Shown on the kiosk only after a correct PIN. A failure here must never
+// block a clock-in, so it degrades to no figure.
+async function earningsFor(employee) {
+  try {
+    return await computeMonthToDate(employee);
+  } catch (err) {
+    console.error('Month-to-date earnings failed:', err);
+    return null;
+  }
+}
 
 const router = express.Router();
 
@@ -97,6 +109,7 @@ router.post('/clock-in', async (req, res, next) => {
       message: `${employee.name_en} clocked in successfully.`,
       employee: { id: employee.id, name_en: employee.name_en, name_ar: employee.name_ar },
       time: formatDateTime12h(nowIso),
+      earnings: await earningsFor(employee),
       entryId: created.id,
     });
   } catch (err) {
@@ -130,6 +143,7 @@ router.post('/clock-out', async (req, res, next) => {
       message: `${employee.name_en} clocked out successfully.`,
       employee: { id: employee.id, name_en: employee.name_en, name_ar: employee.name_ar },
       time: formatDateTime12h(nowIso),
+      earnings: await earningsFor(employee),
     });
   } catch (err) {
     next(err);
@@ -157,6 +171,7 @@ router.post('/break-start', async (req, res, next) => {
     res.status(201).json({
       message: `${employee.name_en} started a break.`,
       time: formatDateTime12h(nowIso),
+      earnings: await earningsFor(employee),
     });
   } catch (err) {
     next(err);
@@ -185,6 +200,7 @@ router.post('/break-end', async (req, res, next) => {
     res.json({
       message: `${employee.name_en} ended their break.`,
       time: formatDateTime12h(nowIso),
+      earnings: await earningsFor(employee),
     });
   } catch (err) {
     next(err);

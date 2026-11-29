@@ -253,6 +253,36 @@ function calculateSalaryPay({
   };
 }
 
+// What an employee has earned so far this calendar month, for the kiosk.
+// The salary is spread evenly over the month's calendar days (rest days
+// included), so the running figure reaches exactly the month's final report
+// total on its last day, in a 28-day month as in a 31-day one:
+//   salary x daysElapsed / daysInMonth - absences so far + overtime so far
+// Today counts as elapsed. It never goes below 0.
+function monthToDateEarnings({
+  monthlySalary,
+  daysElapsed,
+  daysInMonth,
+  absenceDeduction,
+  overtimePay,
+}) {
+  const salary = Number(monthlySalary) || 0;
+  const total = Number(daysInMonth) || 0;
+  const elapsed = Math.min(Math.max(Number(daysElapsed) || 0, 0), total);
+  const accrued = total ? (salary * elapsed) / total : 0;
+  const deduction = Math.min(Number(absenceDeduction) || 0, accrued);
+  const overtime = Number(overtimePay) || 0;
+  return {
+    salary,
+    daysElapsed: elapsed,
+    daysInMonth: total,
+    accrued,
+    absenceDeduction: deduction,
+    overtimePay: overtime,
+    earnedSoFar: Math.max(0, accrued - deduction) + overtime,
+  };
+}
+
 module.exports = {
   TIME_ZONE,
   DAY_MS,
@@ -278,4 +308,5 @@ module.exports = {
   splitRegularOvertime,
   salaryRates,
   calculateSalaryPay,
+  monthToDateEarnings,
 };

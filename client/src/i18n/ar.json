@@ -50,7 +50,16 @@
     "successBreakEnd": "انتهت الاستراحة، أهلاً بعودتك!",
     "errorIncorrectPin": "الرقم السري غير صحيح. حاول مرة أخرى.",
     "errorGeneric": "حدث خطأ ما. حاول مرة أخرى أو اطلب المساعدة من المدير.",
-    "doneButton": "تم"
+    "doneButton": "تم",
+    "done": "تم",
+    "earnedSoFar": "المستحق هذا الشهر حتى الآن",
+    "sar": "ر.س",
+    "salaryShare": "الراتب عن {{days}} من {{total}} يوماً",
+    "absences": "الغياب ({{days}} أيام)",
+    "overtime": "العمل الإضافي ({{minutes}} دقيقة)",
+    "monthlySalary": "الراتب الشهري",
+    "salaryNotSet": "غير محدد",
+    "absenceOne": "الغياب (يوم واحد)"
   },
   "admin": {
     "loginTitle": "دخول المسؤول",

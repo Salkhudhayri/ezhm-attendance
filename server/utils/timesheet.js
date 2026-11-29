@@ -6,6 +6,8 @@ const {
   splitRegularOvertime,
   calculateSalaryPay,
   countWorkingDaysInMonth,
+  getMonthRange,
+  monthToDateEarnings,
   toRiyadhDateKey,
   msToHours,
 } = require('./time');
@@ -128,4 +130,38 @@ function roundAll(obj) {
   return out;
 }
 
-module.exports = { computeTimesheet, round2 };
+// Month-to-date earnings for one employee, shown on the kiosk after a PIN.
+// Absences and overtime come from the same timesheet the monthly report uses,
+// so the two can never disagree.
+async function computeMonthToDate(employee, nowMs = Date.now()) {
+  if (!employee.monthly_salary || Number(employee.monthly_salary) <= 0) {
+    return { salaryMissing: true };
+  }
+  const { monthStartMs, monthEndMs } = getMonthRange(nowMs);
+  const { days, totals } = await computeTimesheet(employee, monthStartMs, monthEndMs, {
+    period: 'monthly',
+  });
+  const todayKey = toRiyadhDateKey(nowMs);
+  const e = monthToDateEarnings({
+    monthlySalary: employee.monthly_salary,
+    daysElapsed: days.filter((d) => d.dateKey <= todayKey).length,
+    daysInMonth: days.length,
+    absenceDeduction: totals.absenceDeduction,
+    overtimePay: totals.overtimePay,
+  });
+  return {
+    salaryMissing: false,
+    month: todayKey.slice(0, 7),
+    monthlySalary: round2(e.salary),
+    daysElapsed: e.daysElapsed,
+    daysInMonth: e.daysInMonth,
+    accrued: round2(e.accrued),
+    absentDays: totals.absentDays,
+    absenceDeduction: round2(e.absenceDeduction),
+    overtimeMinutes: totals.overtimeMinutes,
+    overtimePay: round2(e.overtimePay),
+    earnedSoFar: round2(e.earnedSoFar),
+  };
+}
+
+module.exports = { computeTimesheet, computeMonthToDate, round2 };

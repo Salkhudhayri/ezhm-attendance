@@ -50,7 +50,16 @@
     "successBreakEnd": "Break ended, welcome back!",
     "errorIncorrectPin": "Incorrect PIN. Please try again.",
     "errorGeneric": "Something went wrong. Please try again or ask a manager for help.",
-    "doneButton": "Done"
+    "doneButton": "Done",
+    "done": "Done",
+    "earnedSoFar": "Earned this month so far",
+    "sar": "SAR",
+    "salaryShare": "Salary for {{days}} of {{total}} days",
+    "absences": "Absences ({{days}} days)",
+    "overtime": "Overtime ({{minutes}} min)",
+    "monthlySalary": "Monthly salary",
+    "salaryNotSet": "Not set",
+    "absenceOne": "Absence (1 day)"
   },
   "admin": {
     "loginTitle": "Admin Login",

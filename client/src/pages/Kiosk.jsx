@@ -19,6 +19,16 @@ const ACTION_ENDPOINTS = {
 };
 
 const IDLE_RESET_MS = 25000;
+// Long enough to read the earnings card; "Done" closes it sooner.
+const CONFIRM_RESET_MS = 10000;
+
+function formatSar(n) {
+  // Western digits in both languages, matching the dates and reports.
+  return Number(n || 0).toLocaleString('en-US', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
 
 export default function Kiosk() {
   const { t, lang } = useLang();
@@ -105,6 +115,12 @@ export default function Kiosk() {
     setConfirmation(null);
   }
 
+  useEffect(() => {
+    if (screen !== 'confirm') return undefined;
+    const timer = setTimeout(resetToGrid, CONFIRM_RESET_MS);
+    return () => clearTimeout(timer);
+  }, [screen]);
+
   // Idle timeout: bounce back to the employee grid if a screen sits untouched
   useEffect(() => {
     if (screen === 'grid' || screen === 'confirm') return undefined;
@@ -148,9 +164,12 @@ export default function Kiosk() {
         employee_id: selectedEmployee.id,
         pin: fullPin,
       });
-      setConfirmation({ message: successMessage(selectedAction), time: result.time });
+      setConfirmation({
+        message: successMessage(selectedAction),
+        time: result.time,
+        earnings: result.earnings || null,
+      });
       setScreen('confirm');
-      setTimeout(resetToGrid, 3000);
     } catch (err) {
       setPin('');
       setError(err.status === 401 ? t('kiosk.errorIncorrectPin') : err.message || t('kiosk.errorGeneric'));
@@ -307,9 +326,67 @@ export default function Kiosk() {
               {lang === 'ar' && selectedEmployee?.name_ar ? selectedEmployee.name_ar : selectedEmployee?.name_en}
             </p>
             <p className="text-lg text-slate-500">{confirmation.time}</p>
+            {confirmation.earnings && <EarningsCard earnings={confirmation.earnings} t={t} />}
+            <button
+              type="button"
+              onClick={resetToGrid}
+              className="mt-6 rounded-xl bg-slate-100 px-8 py-3 text-lg font-semibold text-slate-600 active:scale-95"
+            >
+              {t('kiosk.done')}
+            </button>
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function EarningsCard({ earnings, t }) {
+  if (earnings.salaryMissing) {
+    return (
+      <div className="mx-auto mt-6 max-w-sm rounded-2xl border border-slate-200 bg-slate-50 p-4">
+        <p className="text-sm font-semibold uppercase tracking-wide text-slate-500">{t('kiosk.earnedSoFar')}</p>
+        <p className="mt-1 text-xl font-bold text-slate-400">{t('kiosk.salaryNotSet')}</p>
+      </div>
+    );
+  }
+  // Only the number (with its sign) is forced left-to-right, so the minus stays
+  // next to the digits and the currency label follows the page direction.
+  const sar = (n, sign = '') => (
+    <>
+      <span dir="ltr">{`${sign}${formatSar(n)}`}</span> {t('kiosk.sar')}
+    </>
+  );
+  return (
+    <div className="mx-auto mt-6 max-w-sm rounded-2xl border border-emerald-200 bg-emerald-50 p-5 text-start">
+      <p className="text-center text-sm font-semibold uppercase tracking-wide text-emerald-700">
+        {t('kiosk.earnedSoFar')}
+      </p>
+      <p className="mt-1 text-center text-4xl font-bold text-emerald-700">
+        {sar(earnings.earnedSoFar)}
+      </p>
+      <dl className="mt-4 space-y-1 text-sm text-slate-600">
+        <div className="flex justify-between gap-4">
+          <dt>{t('kiosk.salaryShare', { days: earnings.daysElapsed, total: earnings.daysInMonth })}</dt>
+          <dd>{sar(earnings.accrued)}</dd>
+        </div>
+        {earnings.absentDays > 0 && (
+          <div className="flex justify-between gap-4 text-red-600">
+            <dt>{t(earnings.absentDays === 1 ? 'kiosk.absenceOne' : 'kiosk.absences', { days: earnings.absentDays })}</dt>
+            <dd>{sar(earnings.absenceDeduction, '−')}</dd>
+          </div>
+        )}
+        {earnings.overtimeMinutes > 0 && (
+          <div className="flex justify-between gap-4 text-emerald-700">
+            <dt>{t('kiosk.overtime', { minutes: earnings.overtimeMinutes })}</dt>
+            <dd>{sar(earnings.overtimePay, '+')}</dd>
+          </div>
+        )}
+        <div className="flex justify-between gap-4 border-t border-emerald-200 pt-1 text-slate-500">
+          <dt>{t('kiosk.monthlySalary')}</dt>
+          <dd>{sar(earnings.monthlySalary)}</dd>
+        </div>
+      </dl>
     </div>
   );
 }

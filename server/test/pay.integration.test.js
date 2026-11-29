@@ -28,7 +28,7 @@ const pg = new EmbeddedPostgres({
   onLog: () => {},
 });
 
-let db, migrate, computeTimesheet, app, server, baseUrl;
+let db, migrate, computeTimesheet, computeMonthToDate, app, server, baseUrl;
 const realNow = Date.now;
 
 // A Riyadh wall-clock time ("2026-03-01T08:00") as a UTC Date.
@@ -47,7 +47,7 @@ before(async () => {
   process.env.JWT_SECRET = 'test-jwt-secret';
   db = require('../db/db');
   ({ migrate } = require('../db/migrate'));
-  ({ computeTimesheet } = require('../utils/timesheet'));
+  ({ computeTimesheet, computeMonthToDate } = require('../utils/timesheet'));
   await migrate();
   await migrate(); // re-running the migration must be harmless
   app = require('../app');
@@ -255,6 +255,66 @@ test('a shift crossing Riyadh midnight is split across the two days', async () =
 });
 
 // ---------------------------------------------------------------------------
+// Month-to-date earnings shown on the kiosk after a PIN.
+// salary x daysElapsed / daysInMonth - absences so far + overtime so far
+// ---------------------------------------------------------------------------
+const mtd = (emp, local) => computeMonthToDate(emp, riyadh(local).getTime());
+
+test('kiosk: 10 Nov 2026, worked every scheduled day so far -> 1500 x 10/30 = 500.00', async () => {
+  setNow('2026-11-10T12:00');
+  const emp = await makeEmployee(1500);
+  for (const d of scheduledDates(2026, 11).filter((d) => d < '2026-11-10')) {
+    await shift(emp, `${d}T08:00`, `${d}T18:00`);
+  }
+  const e = await mtd(emp, '2026-11-10T12:00');
+  assert.equal(e.daysElapsed, 10);
+  assert.equal(e.daysInMonth, 30);
+  assert.equal(e.absentDays, 0);
+  assert.equal(e.earnedSoFar, 500);
+});
+
+test('kiosk: on the last day the running figure equals the salary (28- and 31-day months)', async () => {
+  for (const [y, m, last] of [[2026, 2, '2026-02-28'], [2026, 3, '2026-03-31']]) {
+    setNow(`${last}T20:00`);
+    const emp = await makeEmployee(1500);
+    for (const d of scheduledDates(y, m)) await shift(emp, `${d}T08:00`, `${d}T18:00`);
+    const e = await mtd(emp, `${last}T20:00`);
+    assert.equal(e.earnedSoFar, 1500, last);
+    // ...and matches the monthly report exactly
+    assert.equal(e.earnedSoFar, (await monthly(emp, y, m)).totalPay, last);
+  }
+});
+
+test('kiosk: one missed day so far deducts 50, 57 min overtime adds 7.13', async () => {
+  setNow('2026-11-10T12:00');
+  const emp = await makeEmployee(1500);
+  const dates = scheduledDates(2026, 11).filter((d) => d < '2026-11-10');
+  for (const d of dates.slice(1)) await shift(emp, `${d}T08:00`, `${d}T18:00`); // misses the 1st
+  await db.run('UPDATE time_entries SET clock_out = $1 WHERE employee_id = $2 AND clock_in = $3', [
+    riyadh(`${dates[1]}T18:57`), emp.id, riyadh(`${dates[1]}T08:00`),
+  ]);
+  const e = await mtd(emp, '2026-11-10T12:00');
+  assert.equal(e.absentDays, 1);
+  assert.equal(e.absenceDeduction, 50);
+  assert.equal(e.overtimeMinutes, 57);
+  assert.equal(e.overtimePay, 7.13);
+  assert.equal(e.earnedSoFar, 457.13); // 500 - 50 + 7.125
+});
+
+test('kiosk: today is not an absence before clocking in', async () => {
+  setNow('2026-11-01T07:30'); // a Sunday, first scheduled day
+  const emp = await makeEmployee(1500);
+  const e = await mtd(emp, '2026-11-01T07:30');
+  assert.equal(e.absentDays, 0);
+  assert.equal(e.earnedSoFar, 50); // 1 of 30 days
+});
+
+test('kiosk: no salary set -> no figure guessed', async () => {
+  const emp = await makeEmployee(null);
+  assert.deepEqual(await mtd(emp, '2026-11-10T12:00'), { salaryMissing: true });
+});
+
+// ---------------------------------------------------------------------------
 // Over HTTP, through the real Express app: setup, login, kiosk, reports, CSV.
 // ---------------------------------------------------------------------------
 async function call(method, url, { body, token, headers = {} } = {}) {
@@ -312,6 +372,13 @@ test('HTTP: setup is password-gated, seed gives 2 branches + 0 staff, reports + 
 
   const clockIn = await call('POST', '/api/attendance/clock-in', { body: { employee_id: employeeId, pin: '4321' } });
   assert.ok([200, 201].includes(clockIn.status), clockIn.text);
+
+  assert.equal(clockIn.json.earnings.salaryMissing, false);
+  assert.equal(clockIn.json.earnings.monthlySalary, 1500);
+  assert.ok(clockIn.json.earnings.earnedSoFar >= 0);
+  // The public status endpoint (no PIN) must never reveal pay.
+  const status = await call('GET', `/api/attendance/status/${employeeId}`);
+  assert.equal(status.json.earnings, undefined);
 
   const again = await call('POST', '/api/setup/seed', { headers: { 'X-Setup-Key': 'test-admin-pass' } });
   assert.equal(again.status, 409, 'seed must refuse to wipe real attendance');
