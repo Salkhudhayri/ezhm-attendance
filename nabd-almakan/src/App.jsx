@@ -15,6 +15,7 @@ const DEMO_ADMIN_PIN = '1234';
 // السماح بمحاكاة الموقع (مفيد للتجربة خارج الرياض). اجعله false في الإنتاج.
 const ALLOW_LOCATION_SIMULATION = DEMO_MODE;
 const DEFAULT_CENTER = { lat: 24.8248, lng: 46.6421 }; // الرياض — حي الياسمين
+const ICON = `${import.meta.env.BASE_URL}icon.svg`;
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@supabase/supabase-js';
@@ -681,7 +682,7 @@ function AuthScreen({ onSignedIn }) {
       )}
       <div className="flex-1 flex flex-col items-center justify-center px-8 pt-16">
         <div className="w-24 h-24 rounded-[28px] bg-white/10 backdrop-blur grid place-items-center mb-5 ring-1 ring-white/20">
-          <img src="/icon.svg" alt="" className="w-16 h-16" />
+          <img src={ICON} alt="" className="w-16 h-16" />
         </div>
         <h1 className="text-3xl font-bold">نبض المكان</h1>
         <p className="text-emerald-100 mt-2 text-center leading-7">اعرف وش يصير حولك الآن… في الكافيه، في الحي، وفي المدينة.</p>
@@ -2012,7 +2013,7 @@ export default function App() {
     <div className="min-h-dvh flex flex-col bg-[#f7f5f0]">
       <header className="sticky top-0 z-40 bg-emerald-900 text-white px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 shadow-md">
         <div className="flex items-center gap-3">
-          <img src="/icon.svg" alt="" className="w-9 h-9 rounded-xl" />
+          <img src={ICON} alt="" className="w-9 h-9 rounded-xl" />
           <div className="flex-1 min-w-0">
             <h1 className="font-bold leading-tight">نبض المكان</h1>
             <button onClick={() => setLocOpen(true)} className="text-[11px] text-emerald-200 flex items-center gap-1 max-w-full">
