@@ -38,6 +38,7 @@ create table if not exists public.places (
   radius_meters       int not null default 50 check (radius_meters > 0),
   active_offer        text,
   is_verified_partner boolean not null default false,
+  owner_id            uuid references public.users(id) on delete set null,  -- حساب صاحب المكان
   created_at          timestamptz not null default now()
 );
 
@@ -89,6 +90,7 @@ create table if not exists public.offer_redemptions (
   place_id   uuid not null references public.places(id) on delete cascade,
   offer_text text not null,
   code       text not null,
+  used_at    timestamptz,          -- وقت تأكيد الكاشير لاستخدام الكود
   created_at timestamptz not null default now()
 );
 
@@ -111,7 +113,13 @@ create table if not exists public.meet_invites (
   created_at  timestamptz not null default now()
 );
 
+-- ترقية التثبيتات السابقة (إن كان الملف قد شُغّل قبل إضافة حساب صاحب المكان)
+alter table public.places            add column if not exists owner_id uuid references public.users(id) on delete set null;
+alter table public.offer_redemptions add column if not exists used_at timestamptz;
+
 -- فهارس
+create index if not exists places_owner_idx      on public.places (owner_id);
+create index if not exists redemptions_code_idx  on public.offer_redemptions (place_id, code);
 create index if not exists places_location_gix on public.places using gist (location);
 create index if not exists posts_location_gix  on public.posts  using gist (location);
 create index if not exists posts_feed_idx      on public.posts (post_type, is_hidden, expires_at);
@@ -511,7 +519,7 @@ begin
   return jsonb_build_object('reports_count', v_post.reports_count, 'is_hidden', v_post.is_hidden);
 end $$;
 
--- تفعيل العرض اللحظي وتوليد كود خصم (كود واحد لكل مستخدم/مكان/يوم)
+-- تفعيل العرض اللحظي وتوليد كود خصم (كود واحد لكل مستخدم/عرض/يوم)
 create or replace function public.redeem_offer(p_place_id uuid)
 returns jsonb language plpgsql security definer set search_path = public as $$
 declare v_place public.places; v_red public.offer_redemptions;
@@ -519,7 +527,8 @@ begin
   select * into v_place from public.places where id = p_place_id;
   if not found or v_place.active_offer is null then raise exception 'لا يوجد عرض فعّال لهذا المكان.'; end if;
   select * into v_red from public.offer_redemptions
-   where user_id = auth.uid() and place_id = p_place_id and created_at > now() - interval '24 hours'
+   where user_id = auth.uid() and place_id = p_place_id and offer_text = v_place.active_offer
+     and created_at > now() - interval '24 hours'
    order by created_at desc limit 1;
   if not found then
     insert into public.offer_redemptions (user_id, place_id, offer_text, code)
@@ -527,7 +536,60 @@ begin
             'NBD-' || upper(substr(encode(gen_random_bytes(4), 'hex'), 1, 6)))
     returning * into v_red;
   end if;
-  return jsonb_build_object('code', v_red.code, 'offer', v_red.offer_text, 'created_at', v_red.created_at);
+  return jsonb_build_object('code', v_red.code, 'offer', v_red.offer_text, 'created_at', v_red.created_at, 'used_at', v_red.used_at);
+end $$;
+
+-- ---------------------------------------------------------------------
+-- حساب صاحب المكان: يدير عرضه اللحظي ويتحقق من أكواد العملاء
+-- ---------------------------------------------------------------------
+create or replace function public.my_places()
+returns table (id uuid, name text, category text, active_offer text, is_verified_partner boolean,
+               present_count bigint, codes_today bigint, codes_week bigint, used_week bigint)
+language sql stable security definer set search_path = public as $$
+  select p.id, p.name, p.category, p.active_offer, p.is_verified_partner,
+         (select count(*) from public.place_presence pp where pp.place_id = p.id and pp.last_seen > now() - interval '45 minutes'),
+         (select count(*) from public.offer_redemptions r where r.place_id = p.id and r.created_at > now() - interval '24 hours'),
+         (select count(*) from public.offer_redemptions r where r.place_id = p.id and r.created_at > now() - interval '7 days'),
+         (select count(*) from public.offer_redemptions r where r.place_id = p.id and r.used_at > now() - interval '7 days')
+    from public.places p
+   where p.owner_id = auth.uid()
+   order by p.name;
+$$;
+
+create or replace function public.owner_update_offer(p_place_id uuid, p_offer text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_offer text := nullif(trim(coalesce(p_offer, '')), ''); v_violation text;
+begin
+  perform 1 from public.places where id = p_place_id and owner_id = auth.uid();
+  if not found then raise exception 'لا تملك صلاحية إدارة هذا المكان.'; end if;
+  if v_offer is not null then
+    if char_length(v_offer) > 140 then raise exception 'نص العرض يجب ألا يتجاوز 140 حرفاً.'; end if;
+    v_violation := public.detect_violation(v_offer, 'cafe_wall');
+    if v_violation is not null then raise exception 'نص العرض مرفوض: %', v_violation; end if;
+  end if;
+  update public.places set active_offer = v_offer where id = p_place_id;
+  return jsonb_build_object('ok', true, 'active_offer', v_offer);
+end $$;
+
+-- التحقق من كود العميل عند الكاشير (يُسجَّل استخدامه مرة واحدة فقط)
+create or replace function public.owner_verify_code(p_place_id uuid, p_code text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_red public.offer_redemptions; v_code text := upper(regexp_replace(coalesce(p_code, ''), '\s', '', 'g'));
+begin
+  perform 1 from public.places where id = p_place_id and owner_id = auth.uid();
+  if not found then raise exception 'لا تملك صلاحية إدارة هذا المكان.'; end if;
+  if v_code !~ '^NBD-' then v_code := 'NBD-' || v_code; end if;
+  select * into v_red from public.offer_redemptions
+   where place_id = p_place_id and code = v_code order by created_at desc limit 1;
+  if not found then return jsonb_build_object('status', 'invalid', 'code', v_code); end if;
+  if v_red.used_at is not null then
+    return jsonb_build_object('status', 'used', 'code', v_code, 'offer', v_red.offer_text, 'used_at', v_red.used_at);
+  end if;
+  if v_red.created_at < now() - interval '24 hours' then
+    return jsonb_build_object('status', 'expired', 'code', v_code, 'offer', v_red.offer_text);
+  end if;
+  update public.offer_redemptions set used_at = now() where id = v_red.id;
+  return jsonb_build_object('status', 'valid', 'code', v_code, 'offer', v_red.offer_text);
 end $$;
 
 -- رادار الرفقة: من لديهم نفس النية ضمن 2 كم (المسافة مقرّبة لأقرب 100م للخصوصية)
@@ -669,6 +731,44 @@ begin
   return jsonb_build_object('ok', true, 'author', to_jsonb(v_user));
 end $$;
 
+-- قائمة الأماكن مع صاحب كل مكان (للأدمن)
+create or replace function public.admin_places()
+returns table (id uuid, name text, category text, lat double precision, lng double precision, radius_meters int,
+               active_offer text, is_verified_partner boolean, owner_id uuid, owner_nickname text, owner_phone text,
+               created_at timestamptz)
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'صلاحيات الأدمن مطلوبة.'; end if;
+  return query
+  select p.id, p.name, p.category, p.lat, p.lng, p.radius_meters, p.active_offer, p.is_verified_partner,
+         p.owner_id, u.nickname, u.phone, p.created_at
+    from public.places p left join public.users u on u.id = p.owner_id
+   order by p.created_at;
+end $$;
+
+-- ربط مكان بحساب صاحبه عبر رقم جواله المسجّل في التطبيق (أو فك الربط برقم فارغ)
+create or replace function public.admin_set_place_owner(p_place_id uuid, p_phone text)
+returns jsonb language plpgsql security definer set search_path = public as $$
+declare v_phone text; v_user public.users;
+begin
+  if not public.is_admin() then raise exception 'صلاحيات الأدمن مطلوبة.'; end if;
+  if p_phone is null or trim(p_phone) = '' then
+    update public.places set owner_id = null where id = p_place_id;
+    return jsonb_build_object('ok', true, 'owner', null);
+  end if;
+  v_phone := regexp_replace(translate(p_phone, '٠١٢٣٤٥٦٧٨٩', '0123456789'), '\D', '', 'g');
+  if v_phone like '00%' then v_phone := substr(v_phone, 3); end if;
+  if v_phone like '966%' then v_phone := substr(v_phone, 4); end if;
+  if v_phone like '0%' then v_phone := substr(v_phone, 2); end if;
+  v_phone := '966' || v_phone;
+  select * into v_user from public.users where phone = v_phone;
+  if not found then
+    raise exception 'لا يوجد مستخدم مسجّل بهذا الرقم. اطلب من صاحب المكان التسجيل في التطبيق أولاً.';
+  end if;
+  update public.places set owner_id = v_user.id, is_verified_partner = true where id = p_place_id;
+  return jsonb_build_object('ok', true, 'owner', jsonb_build_object('nickname', v_user.nickname, 'phone', v_user.phone));
+end $$;
+
 -- تنظيف المنشورات المنتهية (اختياري — اربطه بـ pg_cron في الأسفل)
 create or replace function public.purge_expired()
 returns int language plpgsql security definer set search_path = public as $$
@@ -760,7 +860,9 @@ grant execute on function
   public.radar_nearby(double precision, double precision, text),
   public.send_invite(uuid, text, text), public.my_invites(), public.respond_invite(bigint, boolean),
   public.send_message(uuid, text, uuid), public.get_messages(uuid),
-  public.admin_stats(), public.admin_review_queue(), public.admin_moderate_post(uuid, text)
+  public.admin_stats(), public.admin_review_queue(), public.admin_moderate_post(uuid, text),
+  public.my_places(), public.owner_update_offer(uuid, text), public.owner_verify_code(uuid, text),
+  public.admin_places(), public.admin_set_place_owner(uuid, text)
 to authenticated;
 revoke execute on function public.apply_strike(uuid), public.detect_violation(text, text), public.purge_expired()
   from authenticated;
@@ -789,7 +891,9 @@ insert into public.users (id, phone, nickname, verified_district, trust_points, 
   ('33333333-0000-4000-8000-000000000005', '966500000005', 'متجر الحي', 'حي الياسمين', 5, 0, now())
 on conflict (id) do nothing;
 
--- منشورات تجريبية (مُدخلة كمستخدمي seed فيمر عليها trigger الفلترة)
+-- منشورات تجريبية. نوقف trigger الفلترة مؤقتاً حتى لا تفشل إعادة التشغيل
+-- إذا كان أحد مستخدمي التجربة قد كُتم أو حُظر أثناء التجربة.
+alter table public.posts disable trigger trigger_validate_post;
 insert into public.posts (id, user_id, place_id, post_type, content, author_alias, district, category, price_or_reward, lat, lng, reports_count, is_hidden, expires_at, created_at) values
   ('44444444-0000-4000-8000-000000000001', '33333333-0000-4000-8000-000000000002', '11111111-0000-4000-8000-000000000001', 'cafe_wall',
    'الموسيقى اليوم هادية والجلسة الخارجية رايقة جداً ☕', 'زائرة الطاولة 4', null, null, null, 24.82481, 46.64211, 0, false, now() + interval '20 hours', now() - interval '4 hours'),
@@ -827,6 +931,11 @@ select '44444444-0000-4000-8000-000000000003', r, 'spam'
 on conflict do nothing;
 -- (المنشور 3 أُدخل مسبقاً بعدد بلاغات 3 ومخفي؛ نصحح العداد بعد trigger البلاغات)
 update public.posts set reports_count = 3, is_hidden = true where id = '44444444-0000-4000-8000-000000000003';
+alter table public.posts enable trigger trigger_validate_post;
+
+-- مثال: ربط "مقهى الركن الهادئ" بحساب صاحبه
+update public.places set owner_id = '33333333-0000-4000-8000-000000000005'
+ where id = '11111111-0000-4000-8000-000000000002' and owner_id is null;
 
 insert into public.place_presence (user_id, place_id, last_seen) values
   ('33333333-0000-4000-8000-000000000001', '11111111-0000-4000-8000-000000000001', now()),
@@ -838,7 +947,9 @@ on conflict do nothing;
 -- 8) بعد التشغيل
 -- ---------------------------------------------------------------------
 -- أ) فعّل Phone Auth: Authentication → Providers → Phone (Twilio / MessageBird / Vonage).
--- ب) بعد أول تسجيل دخول برقمك، اجعل نفسك أدمن:
+-- ب) لربط كافيه بصاحبه: يسجّل صاحب الكافيه في التطبيق برقمه، ثم من لوحة الإدارة ← الأماكن والعروض
+--    أدخل رقمه تحت المكان. سيظهر له زر "إدارة مكاني" في الإعدادات.
+-- ج) بعد أول تسجيل دخول برقمك، اجعل نفسك أدمن:
 --      update public.users set is_admin = true where phone = '9665XXXXXXXX';
--- ج) (اختياري) حذف المنشورات المنتهية كل ساعة عبر pg_cron (Database → Extensions → pg_cron):
+-- د) (اختياري) حذف المنشورات المنتهية كل ساعة عبر pg_cron (Database → Extensions → pg_cron):
 --      select cron.schedule('nabd-purge', '0 * * * *', $$ select public.purge_expired(); $$);

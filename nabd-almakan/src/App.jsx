@@ -24,7 +24,7 @@ import {
   Crosshair, Flag, Footprints, Gift, HandHeart, Handshake, Home, Hourglass, Inbox, KeyRound, LayoutDashboard,
   Loader2, LocateFixed, Lock, LogOut, Map as MapIcon, MapPin, Megaphone, MessageCircle, Pencil, Phone, Plus, Radar,
   RefreshCw, RotateCcw, Send, Settings, ShieldAlert, ShieldCheck, ShoppingBag, Smartphone, Spade, Sparkles, Store,
-  Ticket, Trash2, TreePine, UserCheck, Users, VolumeX, Wrench, X,
+  ScanLine, Ticket, Trash2, TreePine, CheckCircle2, XCircle, UserCheck, Users, VolumeX, Wrench, X,
 } from 'lucide-react';
 
 /* =====================================================================
@@ -156,7 +156,7 @@ function demoSeed() {
     ],
     places: [
       { id: 'p1', name: 'كافيه نسمة الصباح', category: 'cafe', lat: 24.8248, lng: 46.6421, radius_meters: 50, active_offer: 'خصم 20% على جميع المشروبات الباردة حتى 6 مساءً', is_verified_partner: true, base_presence: 11 },
-      { id: 'p2', name: 'مقهى الركن الهادئ', category: 'cafe', lat: 24.8191, lng: 46.6362, radius_meters: 50, active_offer: 'كوب قهوة اليوم مجاناً مع أي حلى', is_verified_partner: true, base_presence: 6 },
+      { id: 'p2', name: 'مقهى الركن الهادئ', category: 'cafe', lat: 24.8191, lng: 46.6362, radius_meters: 50, active_offer: 'كوب قهوة اليوم مجاناً مع أي حلى', is_verified_partner: true, base_presence: 6, owner_id: 'u5' },
       { id: 'p3', name: 'مول الواحة', category: 'mall', lat: 24.8075, lng: 46.6299, radius_meters: 150, active_offer: 'هدية لأول 50 زائر من بوابة 3', is_verified_partner: false, base_presence: 84 },
       { id: 'p4', name: 'ممشى الحي الأخضر', category: 'walkway', lat: 24.8312, lng: 46.6504, radius_meters: 300, active_offer: null, is_verified_partner: false, base_presence: 23 },
       { id: 'd1', name: 'حي الياسمين', category: 'district', lat: 24.8236, lng: 46.6407, radius_meters: 2500, active_offer: null, is_verified_partner: false },
@@ -382,12 +382,12 @@ function createDemoBackend() {
     async redeemOffer(placeId) {
       const u = requireMe(); const p = placeById(placeId);
       if (!p?.active_offer) throw new Error('لا يوجد عرض فعّال لهذا المكان.');
-      let r = db.redemptions.find((x) => x.user_id === u.id && x.place_id === placeId && Date.now() - new Date(x.created_at) < 24 * HOUR);
+      let r = db.redemptions.find((x) => x.user_id === u.id && x.place_id === placeId && x.offer === p.active_offer && Date.now() - new Date(x.created_at) < 24 * HOUR);
       if (!r) {
-        r = { user_id: u.id, place_id: placeId, offer: p.active_offer, code: 'NBD-' + Math.random().toString(16).slice(2, 8).toUpperCase(), created_at: new Date().toISOString() };
+        r = { id: uid(), user_id: u.id, place_id: placeId, offer: p.active_offer, code: 'NBD-' + Math.random().toString(16).slice(2, 8).toUpperCase(), used_at: null, created_at: new Date().toISOString() };
         db.redemptions.push(r); save();
       }
-      return { code: r.code, offer: r.offer, created_at: r.created_at };
+      return { code: r.code, offer: r.offer, created_at: r.created_at, used_at: r.used_at || null };
     },
 
     async myRadar() {
@@ -492,7 +492,54 @@ function createDemoBackend() {
       save(); return { ok: true, author: u };
     },
     async addPlace(pl) {
-      const p = { id: uid(), is_verified_partner: false, base_presence: 0, ...pl }; db.places.push(p); save(); return p;
+      const p = { id: uid(), is_verified_partner: false, base_presence: 0, owner_id: null, ...pl }; db.places.push(p); save(); return p;
+    },
+    async adminPlaces() {
+      return db.places.map((p) => { const o = userById(p.owner_id); return { ...p, owner_nickname: o?.nickname || null, owner_phone: o?.phone || null }; });
+    },
+    async adminSetPlaceOwner(placeId, phoneInput) {
+      const p = placeById(placeId);
+      if (!phoneInput?.trim()) { p.owner_id = null; save(); return { ok: true, owner: null }; }
+      const phone = normalizePhone(phoneInput);
+      const u = phone && db.users.find((x) => x.phone === phone);
+      if (!u) throw new Error('لا يوجد مستخدم مسجّل بهذا الرقم. اطلب من صاحب المكان التسجيل في التطبيق أولاً.');
+      p.owner_id = u.id; p.is_verified_partner = true; save();
+      return { ok: true, owner: { nickname: u.nickname, phone: u.phone } };
+    },
+
+    // ---- صاحب المكان ----
+    async myPlaces() {
+      const u = me(); if (!u) return [];
+      const within = (r, ms) => Date.now() - new Date(r.created_at) < ms;
+      return db.places.filter((p) => p.owner_id === u.id).map((p) => {
+        const reds = db.redemptions.filter((r) => r.place_id === p.id);
+        return { ...p, present_count: presentCount(p.id), codes_today: reds.filter((r) => within(r, 24 * HOUR)).length,
+          codes_week: reds.filter((r) => within(r, 7 * 24 * HOUR)).length,
+          used_week: reds.filter((r) => r.used_at && Date.now() - new Date(r.used_at) < 7 * 24 * HOUR).length };
+      });
+    },
+    async ownerUpdateOffer(placeId, offer) {
+      await wait(200); const u = requireMe(); const p = placeById(placeId);
+      if (!p || p.owner_id !== u.id) throw new Error('لا تملك صلاحية إدارة هذا المكان.');
+      const text = (offer || '').trim() || null;
+      if (text) {
+        if (text.length > 140) throw new Error('نص العرض يجب ألا يتجاوز 140 حرفاً.');
+        const v = detectViolation(text, 'cafe_wall', db.banned_words);
+        if (v) throw new Error('نص العرض مرفوض: ' + v);
+      }
+      p.active_offer = text; save(); return { ok: true, active_offer: text };
+    },
+    async ownerVerifyCode(placeId, input) {
+      await wait(200); const u = requireMe(); const p = placeById(placeId);
+      if (!p || p.owner_id !== u.id) throw new Error('لا تملك صلاحية إدارة هذا المكان.');
+      let code = arDigitsToLatin(input || '').replace(/\s/g, '').toUpperCase();
+      if (!code.startsWith('NBD-')) code = 'NBD-' + code;
+      const r = db.redemptions.filter((x) => x.place_id === placeId && x.code === code).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+      if (!r) return { status: 'invalid', code };
+      if (r.used_at) return { status: 'used', code, offer: r.offer, used_at: r.used_at };
+      if (Date.now() - new Date(r.created_at) > 24 * HOUR) return { status: 'expired', code, offer: r.offer };
+      r.used_at = new Date().toISOString(); save();
+      return { status: 'valid', code, offer: r.offer };
     },
     async updatePlace(id, patch) { const p = placeById(id); Object.assign(p, patch); save(); return p; },
   };
@@ -566,6 +613,11 @@ function createSupabaseBackend() {
     adminModerate: (postId, action) => rpc('admin_moderate_post', { p_post_id: postId, p_action: action }),
     async addPlace(pl) { return unwrap(await sb.from('places').insert(pl).select().single()); },
     async updatePlace(id, patch) { return unwrap(await sb.from('places').update(patch).eq('id', id).select().single()); },
+    adminPlaces: () => rpc('admin_places'),
+    adminSetPlaceOwner: (placeId, phone) => rpc('admin_set_place_owner', { p_place_id: placeId, p_phone: phone || null }),
+    myPlaces: () => rpc('my_places'),
+    ownerUpdateOffer: (placeId, offer) => rpc('owner_update_offer', { p_place_id: placeId, p_offer: offer }),
+    ownerVerifyCode: (placeId, code) => rpc('owner_verify_code', { p_place_id: placeId, p_code: code }),
   };
 }
 
@@ -956,7 +1008,7 @@ function WallTab() {
     api.getFeed('cafe_wall', { placeId: currentPlace.id }).then((r) => alive && setPosts(r)).catch((e) => toast(e.message, 'error'));
     return () => { alive = false; };
   }, [currentPlace?.id, version]);
-  useEffect(() => { setCoupon(null); }, [currentPlace?.id]);
+  useEffect(() => { setCoupon(null); }, [currentPlace?.id, currentPlace?.active_offer]);
 
   const submit = async (e) => {
     e.preventDefault(); if (!content.trim()) return;
@@ -1027,8 +1079,8 @@ function WallTab() {
           {coupon ? (
             <div className="mt-3 rounded-2xl border-2 border-dashed border-amber-400 bg-white p-4 text-center">
               <div className="text-xs text-stone-500">كود الخصم الخاص بك — اعرضه على الكاشير</div>
-              <div className="text-3xl font-bold tracking-widest text-amber-700 mt-1" dir="ltr">{coupon.code}</div>
-              <Countdown to={new Date(new Date(coupon.created_at).getTime() + 24 * HOUR).toISOString()} prefix="صالح لمدة" className="text-stone-500 mt-1" />
+              <div className={`text-3xl font-bold tracking-widest mt-1 ${coupon.used_at ? 'text-stone-400 line-through' : 'text-amber-700'}`} dir="ltr">{coupon.code}</div>
+              {coupon.used_at ? <div className="text-xs font-semibold text-emerald-700 mt-1">تم استخدام الكود عند الكاشير ✅</div> : <Countdown to={new Date(new Date(coupon.created_at).getTime() + 24 * HOUR).toISOString()} prefix="صالح لمدة" className="text-stone-500 mt-1" />}
             </div>
           ) : (
             <Btn variant="amber" onClick={redeem} loading={redeeming} className="w-full mt-3"><Ticket size={18} />فعّل العرض واحصل على الكود</Btn>
@@ -1642,7 +1694,7 @@ function AdminPanel({ onClose }) {
         <header className="sticky top-0 z-10 bg-stone-900 text-white px-4 py-4 flex items-center gap-3">
           <LayoutDashboard size={22} className="text-amber-300" />
           <h1 className="font-bold text-lg flex-1">لوحة تحكم الإدارة</h1>
-          <button onClick={() => { bump(); onClose(); }} className="p-1.5 rounded-full hover:bg-white/10"><X size={20} /></button>
+          <button onClick={() => { bump(); onClose(); }} className="p-1.5 rounded-full hover:bg-white/10" aria-label="إغلاق"><X size={20} /></button>
         </header>
         {checking ? <Spinner /> : !authed ? (
           DEMO_MODE ? (
@@ -1801,7 +1853,16 @@ function AdminPlaces({ location, onChanged }) {
   const [list, setList] = useState(null);
   const [form, setForm] = useState({ name: '', category: 'cafe', lat: '', lng: '', radius_meters: 50, active_offer: '' });
   const [offers, setOffers] = useState({});
-  const load = () => api.listPlaces().then((r) => { setList(r); setOffers(Object.fromEntries(r.map((p) => [p.id, p.active_offer || '']))); });
+  const [owners, setOwners] = useState({});
+  const load = () => api.adminPlaces().then((r) => { setList(r); setOffers(Object.fromEntries(r.map((p) => [p.id, p.active_offer || '']))); })
+    .catch((e) => toast(e.message, 'error'));
+  const assignOwner = async (p, phone) => {
+    try {
+      const r = await api.adminSetPlaceOwner(p.id, phone);
+      toast(r.owner ? `تم ربط ${p.name} بحساب ${r.owner.nickname}` : 'تم فك ربط صاحب المكان');
+      setOwners((o) => ({ ...o, [p.id]: '' })); load(); onChanged();
+    } catch (ex) { toast(ex.message, 'error'); }
+  };
   useEffect(() => { load(); }, []);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const add = async (e) => {
@@ -1859,6 +1920,24 @@ function AdminPlaces({ location, onChanged }) {
                 <Btn variant="amber" onClick={() => saveOffer(p)} disabled={(offers[p.id] ?? '') === (p.active_offer || '')} className="py-2 px-3 shrink-0 text-xs">حفظ</Btn>
               </div>
             )}
+            {p.category !== 'district' && (
+              <div className="mt-3 pt-3 border-t border-stone-100">
+                <div className="text-xs font-bold text-stone-600 flex items-center gap-1 mb-2"><UserCheck size={13} />حساب صاحب المكان</div>
+                {p.owner_id ? (
+                  <div className="flex items-center gap-2 text-sm bg-emerald-50 rounded-xl p-2.5">
+                    <span className="flex-1"><b>{p.owner_nickname}</b> <span dir="ltr" className="text-stone-500 text-xs">+{p.owner_phone}</span></span>
+                    <button onClick={() => assignOwner(p, '')} className="text-xs text-rose-600 font-semibold">فك الربط</button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <input dir="ltr" inputMode="tel" value={owners[p.id] ?? ''} onChange={(e) => setOwners((o) => ({ ...o, [p.id]: e.target.value }))}
+                      placeholder="05XXXXXXXX" className={`${inputCls} py-2 text-sm text-left`} />
+                    <Btn variant="ghost" onClick={() => assignOwner(p, owners[p.id])} disabled={!(owners[p.id] || '').trim()} className="py-2 px-3 shrink-0 text-xs">ربط</Btn>
+                  </div>
+                )}
+                {!p.owner_id && <p className="text-[11px] text-stone-400 mt-1.5">يسجّل صاحب المكان في التطبيق أولاً، ثم أدخل رقمه هنا ليظهر له زر «إدارة مكاني» في الإعدادات.{DEMO_MODE ? ' للتجربة: أدخل رقمك أنت.' : ''}</p>}
+              </div>
+            )}
           </div>
         ); })}
       </div>
@@ -1867,11 +1946,128 @@ function AdminPlaces({ location, onChanged }) {
 }
 
 /* =====================================================================
+ *  لوحة صاحب المكان: العرض اللحظي + التحقق من الأكواد + الإحصائيات
+ * ===================================================================== */
+const OFFER_TEMPLATES = ['خصم 20% على جميع المشروبات حتى 6 مساءً', 'المشروب الثاني مجاناً لمدة ساعة', 'حلى مجاني مع أي قهوة مختصة', 'خصم 15% للطلاب بعد العصر'];
+const VERIFY_STATUS = {
+  valid: { icon: CheckCircle2, cls: 'bg-emerald-50 ring-emerald-300 text-emerald-800', title: 'كود صالح ✅', hint: 'تم تسجيل استخدامه الآن. طبّق العرض للعميل.' },
+  used: { icon: XCircle, cls: 'bg-orange-50 ring-orange-300 text-orange-800', title: 'الكود مستخدم مسبقاً', hint: 'لا تطبّق العرض مرة ثانية.' },
+  expired: { icon: Clock, cls: 'bg-stone-100 ring-stone-300 text-stone-700', title: 'الكود منتهي', hint: 'صلاحية الكود 24 ساعة من وقت التفعيل.' },
+  invalid: { icon: XCircle, cls: 'bg-rose-50 ring-rose-300 text-rose-700', title: 'كود غير صحيح', hint: 'تأكد من الكود، أو أنه صادر لمكانك.' },
+};
+
+function OwnerPanel({ onClose }) {
+  const { api, toast, bump, refreshPlaces } = useApp();
+  const [places, setPlaces] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [offer, setOffer] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [code, setCode] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState(null);
+  const load = () => api.myPlaces().then((r) => { setPlaces(r); setSel((cur) => cur || r[0]?.id || null); }).catch((e) => toast(e.message, 'error'));
+  useEffect(() => { load(); }, []);
+  const place = places?.find((p) => p.id === sel);
+  useEffect(() => { setOffer(place?.active_offer || ''); setResult(null); setCode(''); }, [sel, places == null]);
+
+  const save = async (text) => {
+    setSaving(true);
+    try {
+      const r = await api.ownerUpdateOffer(place.id, text);
+      toast(r.active_offer ? 'تم نشر العرض اللحظي، ويظهر الآن للموجودين في مكانك 🎉' : 'تم إيقاف العرض');
+      setOffer(r.active_offer || ''); load(); refreshPlaces(); bump();
+    } catch (e) { toast(e.message, 'error'); } finally { setSaving(false); }
+  };
+  const verify = async (e) => {
+    e.preventDefault(); if (!code.trim()) return;
+    setChecking(true);
+    try { setResult(await api.ownerVerifyCode(place.id, code)); setCode(''); load(); }
+    catch (ex) { toast(ex.message, 'error'); } finally { setChecking(false); }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-[#f7f5f0] overflow-y-auto">
+      <div className="max-w-[520px] mx-auto min-h-dvh flex flex-col">
+        <header className="sticky top-0 z-10 bg-amber-400 text-stone-900 px-4 py-4 flex items-center gap-3">
+          <Store size={22} />
+          <h1 className="font-bold text-lg flex-1">إدارة مكاني</h1>
+          <button onClick={() => { bump(); onClose(); }} className="p-1.5 rounded-full hover:bg-black/10" aria-label="إغلاق"><X size={20} /></button>
+        </header>
+        {!places ? <Spinner /> : places.length === 0 ? (
+          <Empty icon={Store} title="لا يوجد مكان مرتبط بحسابك" hint="تواصل مع إدارة نبض المكان لربط مكانك برقم جوالك." />
+        ) : (
+          <div className="p-4 space-y-4">
+            {places.length > 1 && (
+              <div className="flex gap-2 overflow-x-auto no-scrollbar">
+                {places.map((p) => (
+                  <button key={p.id} onClick={() => setSel(p.id)} className={`shrink-0 px-4 py-2 rounded-full text-sm font-semibold ${sel === p.id ? 'bg-stone-900 text-white' : 'bg-white ring-1 ring-stone-200'}`}>{p.name}</button>
+                ))}
+              </div>
+            )}
+            {place && (
+              <>
+                <div className="bg-white rounded-3xl p-4 ring-1 ring-stone-100">
+                  <div className="flex items-center gap-3">
+                    {(() => { const C = CATEGORY[place.category]; return <span className="w-11 h-11 rounded-2xl grid place-items-center text-white" style={{ background: C.color }}><C.icon size={20} /></span>; })()}
+                    <div className="flex-1"><b>{place.name}</b><div className="text-xs text-stone-500 flex items-center gap-1">{place.is_verified_partner && <><ShieldCheck size={12} className="text-emerald-700" />شريك موثّق ·</>} {CATEGORY[place.category].label}</div></div>
+                  </div>
+                  <div className="grid grid-cols-4 gap-2 mt-4 text-center">
+                    {[['متواجد الآن', place.present_count], ['أكواد اليوم', place.codes_today], ['أكواد الأسبوع', place.codes_week], ['استُخدمت', place.used_week]].map(([l, v]) => (
+                      <div key={l} className="bg-stone-50 rounded-2xl py-2.5"><div className="text-xl font-bold">{v}</div><div className="text-[10px] text-stone-500">{l}</div></div>
+                    ))}
+                  </div>
+                </div>
+
+                <section className="bg-white rounded-3xl p-4 ring-1 ring-stone-100 space-y-3">
+                  <div className="flex items-center gap-2 font-bold"><Gift size={18} className="text-amber-600" />العرض اللحظي</div>
+                  <div className={`text-xs rounded-xl p-2.5 ${place.active_offer ? 'bg-emerald-50 text-emerald-800' : 'bg-stone-100 text-stone-500'}`}>
+                    {place.active_offer ? <>يظهر الآن للزوار: <b>{place.active_offer}</b></> : 'لا يوجد عرض فعّال حالياً.'}
+                  </div>
+                  <textarea value={offer} onChange={(e) => setOffer(e.target.value)} maxLength={140} rows={2} placeholder="اكتب عرضك، مثال: خصم 20% على المشروبات الباردة حتى 6 مساءً" className={`${inputCls} resize-none`} />
+                  <div className="flex flex-wrap gap-1.5">
+                    {OFFER_TEMPLATES.map((t) => <button key={t} onClick={() => setOffer(t)} className="text-[11px] bg-stone-100 rounded-full px-2.5 py-1 hover:bg-amber-50">{t}</button>)}
+                  </div>
+                  <div className="flex gap-2">
+                    <Btn variant="amber" onClick={() => save(offer)} loading={saving} disabled={!offer.trim() || offer.trim() === (place.active_offer || '')} className="flex-1">نشر العرض</Btn>
+                    {place.active_offer && <Btn variant="outline" onClick={() => save('')} disabled={saving}>إيقاف العرض</Btn>}
+                  </div>
+                  <p className="text-[11px] text-stone-400">العرض يخضع لقوانين المجتمع: بدون روابط أو أرقام جوالات. كل زائر يحصل على كود واحد في اليوم.</p>
+                </section>
+
+                <section className="bg-white rounded-3xl p-4 ring-1 ring-stone-100 space-y-3">
+                  <div className="flex items-center gap-2 font-bold"><ScanLine size={18} className="text-emerald-700" />التحقق من كود العميل</div>
+                  <form onSubmit={verify} className="flex gap-2">
+                    <input dir="ltr" value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="NBD-XXXXXX" className={`${inputCls} text-center tracking-widest font-bold`} />
+                    <Btn type="submit" loading={checking} disabled={!code.trim()} className="shrink-0">تحقق</Btn>
+                  </form>
+                  {result && (() => { const st = VERIFY_STATUS[result.status]; return (
+                    <div className={`rounded-2xl ring-2 p-4 anim-fadein ${st.cls}`}>
+                      <div className="flex items-center gap-2 font-bold text-lg"><st.icon size={22} />{st.title}</div>
+                      <div className="text-sm mt-1" dir="ltr" style={{ textAlign: 'right' }}>{result.code}</div>
+                      {result.offer && <div className="text-sm mt-1">العرض: <b>{result.offer}</b></div>}
+                      {result.used_at && <div className="text-xs mt-1">استُخدم {timeAgo(result.used_at)}</div>}
+                      <div className="text-xs mt-2 opacity-80">{st.hint}</div>
+                    </div>
+                  ); })()}
+                  <p className="text-[11px] text-stone-400">الكود يُقبل مرة واحدة فقط خلال 24 ساعة من تفعيله.</p>
+                </section>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* =====================================================================
  *  الإعدادات
  * ===================================================================== */
-function SettingsSheet({ open, onClose, onAdmin, onSignOut }) {
+function SettingsSheet({ open, onClose, onAdmin, onOwner, onSignOut }) {
   const { api, profile, setProfile, toast } = useApp();
   const [nick, setNick] = useState(profile?.nickname || '');
+  const [ownedCount, setOwnedCount] = useState(0);
+  useEffect(() => { if (open) api.myPlaces().then((r) => setOwnedCount(r.length)).catch(() => setOwnedCount(0)); }, [open]);
   useEffect(() => { setNick(profile?.nickname || ''); }, [profile?.nickname, open]);
   const saveNick = async () => { try { setProfile(await api.updateNickname(nick)); toast('تم تحديث الاسم'); } catch (e) { toast(e.message, 'error'); } };
   const resetDistrict = async () => { setProfile({ ...profile, verified_district: null }); onClose(); toast('اختر حيّك من تبويب مجلس الحي'); };
@@ -1898,6 +2094,11 @@ function SettingsSheet({ open, onClose, onAdmin, onSignOut }) {
         {profile?.verified_district && (
           <button onClick={resetDistrict} className="w-full flex items-center gap-3 rounded-2xl ring-1 ring-stone-200 p-3.5 hover:bg-stone-50 text-start text-sm font-semibold">
             <Home size={18} className="text-emerald-700" /><span className="flex-1">تغيير الحي</span><ChevronLeft size={16} className="text-stone-400" />
+          </button>
+        )}
+        {ownedCount > 0 && (
+          <button onClick={onOwner} className="w-full flex items-center gap-3 rounded-2xl bg-amber-400 text-stone-900 p-3.5 text-start text-sm font-semibold">
+            <Store size={18} /><span className="flex-1">إدارة مكاني ({ownedCount})</span><ChevronLeft size={16} />
           </button>
         )}
         <button onClick={onAdmin} className="w-full flex items-center gap-3 rounded-2xl bg-stone-900 text-white p-3.5 text-start text-sm font-semibold">
@@ -1945,10 +2146,11 @@ export default function App() {
   const [locOpen, setLocOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
+  const [ownerOpen, setOwnerOpen] = useState(false);
 
   const bump = useCallback(() => setVersion((v) => v + 1), []);
   const toast = useCallback((msg, type = 'ok') => {
-    const id = uid(); setToasts((t) => [...t, { id, msg, type }]);
+    const id = uid(); setToasts((t) => [...t.slice(-1), { id, msg, type }]);
     setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 3500);
   }, []);
   const refreshPlaces = useCallback(() => api.listPlaces().then(setPlaces).catch(() => {}), [api]);
@@ -2052,7 +2254,8 @@ export default function App() {
         </div>
       </nav>
       <LocationSheet open={locOpen} onClose={() => setLocOpen(false)} />
-      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} onAdmin={() => { setSettingsOpen(false); setAdminOpen(true); }} onSignOut={signOut} />
+      <SettingsSheet open={settingsOpen} onClose={() => setSettingsOpen(false)} onAdmin={() => { setSettingsOpen(false); setAdminOpen(true); }} onOwner={() => { setSettingsOpen(false); setOwnerOpen(true); }} onSignOut={signOut} />
+      {ownerOpen && <OwnerPanel onClose={() => setOwnerOpen(false)} />}
       {adminOpen && <AdminPanel onClose={() => setAdminOpen(false)} />}
       <StrikeModal info={strike} onClose={() => setStrike(null)} />
     </div>
